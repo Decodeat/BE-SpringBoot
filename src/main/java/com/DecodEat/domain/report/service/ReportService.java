@@ -38,6 +38,23 @@ public class ReportService {
     private final ReportRecordRepository reportRecordRepository;
     private final AmazonS3Manager amazonS3Manager;
 
+    /**
+     * ReportRecord ID로 신고 내역을 조회하거나 없으면 예외를 발생시킵니다.
+     */
+    private ReportRecord findReportRecordOrThrow(Long reportId) {
+        return reportRecordRepository.findById(reportId)
+                .orElseThrow(() -> new GeneralException(REPORT_NOT_FOUND));
+    }
+
+    /**
+     * 신고가 처리 가능한 상태인지 확인합니다.
+     */
+    private void validateReportIsInProgress(ReportRecord reportRecord) {
+        if (reportRecord.getReportStatus() != ReportStatus.IN_PROGRESS) {
+            throw new GeneralException(ALREADY_PROCESSED_REPORT);
+        }
+    }
+
     public ReportResponseDto requestUpdateNutrition(User user, Long productId, ProductNutritionUpdateRequestDto requestDto){
 
         Product productProxy = productRepository.getReferenceById(productId); //SELECT 쿼리 없이 ID만 가진 프록시 객체를 가져옴
@@ -86,13 +103,10 @@ public class ReportService {
      */
     public ReportResponseDto rejectReport(Long reportId){
         // 1. ID로 신고 내역 조회
-        ReportRecord reportRecord = reportRecordRepository.findById(reportId)
-                .orElseThrow(() -> new GeneralException(REPORT_NOT_FOUND));
+        ReportRecord reportRecord = findReportRecordOrThrow(reportId);
 
         // 2. 이미 처리된 내역인지 확인
-        if(reportRecord.getReportStatus() != ReportStatus.IN_PROGRESS) {
-            throw new GeneralException(ALREADY_PROCESSED_REPORT);
-        }
+        validateReportIsInProgress(reportRecord);
 
         // 3. reportstatus 상태를 rejected로 변경
         reportRecord.setReportStatus(ReportStatus.REJECTED);
@@ -109,45 +123,76 @@ public class ReportService {
      */
     public ReportResponseDto acceptReport(Long reportId, MultipartFile newImageUrl){
         // 1. ID로 신고 내역 조회
-        ReportRecord reportRecord = reportRecordRepository.findById(reportId)
-                .orElseThrow(() -> new GeneralException(REPORT_NOT_FOUND));
+        ReportRecord reportRecord = findReportRecordOrThrow(reportId);
 
         // 2. 이미 처리된 내역인지 확인
-        if(reportRecord.getReportStatus() != ReportStatus.IN_PROGRESS) {
-            throw new GeneralException(ALREADY_PROCESSED_REPORT);
-        }
+        validateReportIsInProgress(reportRecord);
 
         Product product = reportRecord.getProduct();
 
         // 3. 신고 유형에 따른 로직 분기
-        if (reportRecord instanceof NutritionReport) {
-            ProductNutrition productNutrition = product.getProductNutrition();
-            productNutrition.updateFromReport((NutritionReport) reportRecord);
-
-        } else if (reportRecord instanceof ImageReport) {
-
-            String oldImageUrl = product.getProductImage();
-
-            // 새로운 이미지가 있는 경우 새로운 이미지로 변경
-            if(newImageUrl != null && !newImageUrl.isEmpty()) {
-                String imageKey = "products/" + UUID.randomUUID() + "_" + newImageUrl.getOriginalFilename();
-                String uploadedImageUrl = amazonS3Manager.uploadFile(imageKey, newImageUrl);
-                product.updateProductImage(uploadedImageUrl);
-            } else {
-                // 새로운 이미지가 없는 경우 이미지 삭제 -> null로 처리
-                product.updateProductImage(null);
-            }
-
-            if(oldImageUrl != null && !oldImageUrl.isEmpty()) {
-                String oldImageKey = amazonS3Manager.getKeyFromUrl(oldImageUrl);
-                amazonS3Manager.deleteFile(oldImageKey);
-            }
-        }
+        processReportByType(reportRecord, product, newImageUrl);
 
         // 4. reportstatus 상태를 accepted 변경
         reportRecord.setReportStatus(ReportStatus.ACCEPTED);
 
-        // 4. DTO 반환
-        return ReportConverter.toReportResponseDto(reportRecord.getProduct().getProductId(), "신고 요청이 수락 처리되었습니다.");
+        // 5. DTO 반환
+        return ReportConverter.toReportResponseDto(product.getProductId(), "신고 요청이 수락 처리되었습니다.");
+    }
+
+    /**
+     * 신고 유형에 따라 적절한 처리를 수행합니다.
+     */
+    private void processReportByType(ReportRecord reportRecord, Product product, MultipartFile newImageUrl) {
+        if (reportRecord instanceof NutritionReport) {
+            processNutritionReport(product, (NutritionReport) reportRecord);
+        } else if (reportRecord instanceof ImageReport) {
+            processImageReport(product, newImageUrl);
+        }
+    }
+
+    /**
+     * 영양 정보 신고를 처리합니다.
+     */
+    private void processNutritionReport(Product product, NutritionReport nutritionReport) {
+        ProductNutrition productNutrition = product.getProductNutrition();
+        productNutrition.updateFromReport(nutritionReport);
+    }
+
+    /**
+     * 이미지 신고를 처리합니다.
+     */
+    private void processImageReport(Product product, MultipartFile newImageUrl) {
+        String oldImageUrl = product.getProductImage();
+
+        // 새로운 이미지 업로드 또는 삭제
+        updateProductImage(product, newImageUrl);
+
+        // 기존 이미지 삭제
+        deleteOldImageIfExists(oldImageUrl);
+    }
+
+    /**
+     * 상품 이미지를 업데이트합니다.
+     */
+    private void updateProductImage(Product product, MultipartFile newImageUrl) {
+        if (newImageUrl != null && !newImageUrl.isEmpty()) {
+            String imageKey = "products/" + UUID.randomUUID() + "_" + newImageUrl.getOriginalFilename();
+            String uploadedImageUrl = amazonS3Manager.uploadFile(imageKey, newImageUrl);
+            product.updateProductImage(uploadedImageUrl);
+        } else {
+            // 새로운 이미지가 없는 경우 이미지 삭제 -> null로 처리
+            product.updateProductImage(null);
+        }
+    }
+
+    /**
+     * 기존 이미지가 존재하면 S3에서 삭제합니다.
+     */
+    private void deleteOldImageIfExists(String oldImageUrl) {
+        if (oldImageUrl != null && !oldImageUrl.isEmpty()) {
+            String oldImageKey = amazonS3Manager.getKeyFromUrl(oldImageUrl);
+            amazonS3Manager.deleteFile(oldImageKey);
+        }
     }
 }

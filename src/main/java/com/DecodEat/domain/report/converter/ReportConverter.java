@@ -10,6 +10,7 @@ import com.DecodEat.domain.report.entity.NutritionReport;
 import com.DecodEat.domain.report.entity.ReportRecord;
 import com.DecodEat.domain.report.entity.ReportStatus;
 import com.DecodEat.domain.users.entity.User;
+import com.DecodEat.global.util.NutritionMapper;
 import org.springframework.data.domain.Page;
 
 import java.util.List;
@@ -24,23 +25,14 @@ public class ReportConverter {
     }
 
     public static NutritionReport toNutritionReport(Long reporterId, String nickname, Product product,ProductNutritionUpdateRequestDto requestDto){
-        return NutritionReport.builder()
+        NutritionReport.NutritionReportBuilder builder = NutritionReport.builder()
                 .product(product)
                 .reporterId(reporterId)
                 .nickname(nickname)
-                .reportStatus(ReportStatus.IN_PROGRESS)
-                .calcium(requestDto.getCalcium())
-                .carbohydrate(requestDto.getCarbohydrate())
-                .cholesterol(requestDto.getCholesterol())
-                .dietaryFiber(requestDto.getDietaryFiber())
-                .energy(requestDto.getEnergy())
-                .fat(requestDto.getFat())
-                .protein(requestDto.getProtein())
-                .satFat(requestDto.getSatFat())
-                .sodium(requestDto.getSodium())
-                .sugar(requestDto.getSugar())
-                .transFat(requestDto.getTransFat())
-                .build();
+                .reportStatus(ReportStatus.IN_PROGRESS);
+
+        // NutritionMapper를 사용하여 영양소 필드 설정
+        return NutritionMapper.applyNutritionFields(builder, requestDto).build();
     }
 
     public static ImageReport toImageReport(Long reporterId, String nickname, Product product, String imageUrl){
@@ -55,19 +47,11 @@ public class ReportConverter {
 
     // 영양 정보 신고 내용 매핑
     public static ReportResponseDto.ReportedNutritionInfo toReportedNutritionInfo(NutritionReport nutritionReport){
-        return ReportResponseDto.ReportedNutritionInfo.builder()
-                .calcium(nutritionReport.getCalcium())
-                .carbohydrate(nutritionReport.getCarbohydrate())
-                .cholesterol(nutritionReport.getCholesterol())
-                .dietaryFiber(nutritionReport.getDietaryFiber())
-                .energy(nutritionReport.getEnergy())
-                .fat(nutritionReport.getFat())
-                .protein(nutritionReport.getProtein())
-                .satFat(nutritionReport.getSatFat())
-                .sodium(nutritionReport.getSodium())
-                .sugar(nutritionReport.getSugar())
-                .transFat(nutritionReport.getTransFat())
-                .build();
+        // NutritionMapper를 사용하여 영양소 필드 설정
+        return NutritionMapper.applyNutritionFields(
+                ReportResponseDto.ReportedNutritionInfo.builder(),
+                nutritionReport
+        ).build();
     }
 
     public static ReportResponseDto.SimpleProductInfoDTO toSimpleProductInfoDTO(Product product) {
@@ -84,20 +68,11 @@ public class ReportConverter {
                 .build();
     }
     public static ReportResponseDto.ProductNutritionInfoDTO toProductNutritionInfoDTO(ProductNutrition nutrition) {
-
-        return ReportResponseDto.ProductNutritionInfoDTO.builder()
-                .calcium(nutrition.getCalcium())
-                .carbohydrate(nutrition.getCarbohydrate())
-                .cholesterol(nutrition.getCholesterol())
-                .dietaryFiber(nutrition.getDietaryFiber())
-                .energy(nutrition.getEnergy())
-                .fat(nutrition.getFat())
-                .protein(nutrition.getProtein())
-                .satFat(nutrition.getSatFat())
-                .sodium(nutrition.getSodium())
-                .sugar(nutrition.getSugar())
-                .transFat(nutrition.getTransFat())
-                .build();
+        // NutritionMapper를 사용하여 영양소 필드 설정
+        return NutritionMapper.applyNutritionFields(
+                ReportResponseDto.ProductNutritionInfoDTO.builder(),
+                nutrition
+        ).build();
     }
 
     public static ReportResponseDto.ReportListItemDTO toReportListItemDTO(ReportRecord reportRecord){

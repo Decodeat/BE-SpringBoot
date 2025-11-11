@@ -20,7 +20,7 @@ import com.DecodEat.global.apiPayload.code.status.ErrorStatus;
 import com.DecodEat.global.aws.s3.AmazonS3Manager;
 import com.DecodEat.global.dto.PageResponseDto;
 import com.DecodEat.global.exception.GeneralException;
-import jdk.jfr.Frequency;
+import com.DecodEat.global.util.NutritionMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.*;
@@ -31,7 +31,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import javax.swing.*;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
@@ -56,8 +55,24 @@ public class ProductService {
     private final ProductLikeRepository productLikeRepository;
     private final UserBehaviorRepository userBehaviorRepository;
 
+    /**
+     * Product ID로 Product를 조회하거나 없으면 예외를 발생시킵니다.
+     */
+    private Product findProductOrThrow(Long productId) {
+        return productRepository.findById(productId)
+                .orElseThrow(() -> new GeneralException(PRODUCT_NOT_EXISTED));
+    }
+
+    /**
+     * User ID로 User를 조회하거나 없으면 예외를 발생시킵니다.
+     */
+    private User findUserOrThrow(Long userId) {
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new GeneralException(USER_NOT_EXISTED));
+    }
+
     public ProductDetailDto getDetail(Long id, User user) {
-        Product product = productRepository.findById(id).orElseThrow(() -> new GeneralException(PRODUCT_NOT_EXISTED));
+        Product product = findProductOrThrow(id);
         if (user != null)
             userBehaviorService.saveUserBehavior(user, product, Behavior.VIEW);
 
@@ -78,13 +93,39 @@ public class ProductService {
         String productName = requestDto.getName();
         String manufacturer = requestDto.getManufacturer();
 
-        String productImageUrl = null;
-        if (productImage != null && !productImage.isEmpty()) {
-            String productImageKey = "products/" + UUID.randomUUID() + "_" + productImage.getOriginalFilename();
-            productImageUrl = amazonS3Manager.uploadFile(productImageKey, productImage);
+        // 상품 대표 이미지 업로드
+        String productImageUrl = uploadProductImage(productImage);
+
+        // 상품 엔티티 생성 및 저장
+        Product savedProduct = createAndSaveProduct(user, productName, manufacturer, productImageUrl);
+
+        // 상품 정보 이미지 업로드 및 저장
+        List<String> productInfoImageUrls = uploadAndSaveProductInfoImages(savedProduct, productInfoImages);
+
+        // 파이썬 서버에 비동기로 분석 요청
+        requestAnalysisAsync(savedProduct.getProductId(), productInfoImageUrls);
+
+        // 사용자 행동 기록
+        userBehaviorService.saveUserBehavior(user, savedProduct, Behavior.REGISTER);
+
+        return ProductConverter.toProductRegisterDto(savedProduct, productInfoImageUrls);
+    }
+
+    /**
+     * 상품 대표 이미지를 S3에 업로드합니다.
+     */
+    private String uploadProductImage(MultipartFile productImage) {
+        if (productImage == null || productImage.isEmpty()) {
+            return null;
         }
+        String imageKey = "products/" + UUID.randomUUID() + "_" + productImage.getOriginalFilename();
+        return amazonS3Manager.uploadFile(imageKey, productImage);
+    }
 
-
+    /**
+     * 상품 엔티티를 생성하고 저장합니다.
+     */
+    private Product createAndSaveProduct(User user, String productName, String manufacturer, String productImageUrl) {
         Product newProduct = Product.builder()
                 .user(user)
                 .productName(productName)
@@ -93,29 +134,39 @@ public class ProductService {
                 .decodeStatus(DecodeStatus.PROCESSING)
                 .build();
 
-        Product savedProduct = productRepository.save(newProduct);
+        return productRepository.save(newProduct);
+    }
 
-        List<String> productInfoImageUrls = null;
-        if (productInfoImages != null && !productInfoImages.isEmpty()) {
-            List<ProductInfoImage> infoImages = productInfoImages.stream().map(image -> {
-                String imageKey = "products/info/" + UUID.randomUUID() + "_" + image.getOriginalFilename();
-                String imageUrl = amazonS3Manager.uploadFile(imageKey, image);
-                return ProductInfoImage.builder()
-                        .product(savedProduct)
-                        .imageUrl(imageUrl)
-                        .build();
-            }).collect(Collectors.toList());
-            productImageRepository.saveAll(infoImages);
-
-            productInfoImageUrls = infoImages.stream().map(ProductInfoImage::getImageUrl).toList();
+    /**
+     * 상품 정보 이미지들을 S3에 업로드하고 DB에 저장합니다.
+     */
+    private List<String> uploadAndSaveProductInfoImages(Product product, List<MultipartFile> productInfoImages) {
+        if (productInfoImages == null || productInfoImages.isEmpty()) {
+            return null;
         }
 
-        // 파이썬 서버에 비동기로 분석 요청
-        requestAnalysisAsync(savedProduct.getProductId(), productInfoImageUrls);
+        List<ProductInfoImage> infoImages = productInfoImages.stream()
+                .map(image -> uploadSingleProductInfoImage(product, image))
+                .collect(Collectors.toList());
 
-        userBehaviorService.saveUserBehavior(user, savedProduct, Behavior.REGISTER); // todo: 만약에 분석 실패?
+        productImageRepository.saveAll(infoImages);
 
-        return ProductConverter.toProductRegisterDto(savedProduct, productInfoImageUrls);
+        return infoImages.stream()
+                .map(ProductInfoImage::getImageUrl)
+                .toList();
+    }
+
+    /**
+     * 단일 상품 정보 이미지를 업로드하고 엔티티를 생성합니다.
+     */
+    private ProductInfoImage uploadSingleProductInfoImage(Product product, MultipartFile image) {
+        String imageKey = "products/info/" + UUID.randomUUID() + "_" + image.getOriginalFilename();
+        String imageUrl = amazonS3Manager.uploadFile(imageKey, image);
+
+        return ProductInfoImage.builder()
+                .product(product)
+                .imageUrl(imageUrl)
+                .build();
     }
 
     @Transactional(readOnly = true)
@@ -247,7 +298,7 @@ public class ProductService {
 
         Long standardProductId = productRepository.findRandomProductIdByUserIdAndBehavior(userId,selectedBehavior.name())
                 .orElseThrow(()-> new GeneralException(NO_USER_BEHAVIOR_EXISTED));
-        Product standardProduct = productRepository.findById(standardProductId).orElseThrow(()->new GeneralException(NO_RESULT));
+        Product standardProduct = findProductOrThrow(standardProductId);
 
         List<ProductSearchResponseDto.ProductPrevDto> products = getProductBasedRecommendation(standardProductId, 10);
 
@@ -294,8 +345,7 @@ public class ProductService {
         log.info("Processing analysis result for product ID: {} with status: {}", productId, response.getDecodeStatus());
 
         try {
-            Product product = productRepository.findById(productId)
-                    .orElseThrow(() -> new GeneralException(PRODUCT_NOT_EXISTED));
+            Product product = findProductOrThrow(productId);
 
             // 상품 상태 업데이트
             product.setDecodeStatus(response.getDecodeStatus());
@@ -316,8 +366,7 @@ public class ProductService {
     @Transactional
     public void updateProductStatus(Long productId, DecodeStatus status, String message) {
         try {
-            Product product = productRepository.findById(productId)
-                    .orElseThrow(() -> new GeneralException(PRODUCT_NOT_EXISTED));
+            Product product = findProductOrThrow(productId);
 
             product.setDecodeStatus(status);
             productRepository.save(product);
@@ -332,27 +381,11 @@ public class ProductService {
         log.info("Saving nutrition info for product ID: {}", productId);
 
         try {
-            Product product = productRepository.findById(productId)
-                    .orElseThrow(() -> new GeneralException(PRODUCT_NOT_EXISTED));
+            Product product = findProductOrThrow(productId);
 
             // 영양정보 저장
             if (response.getNutrition_info() != null) {
-                ProductNutrition nutrition = ProductNutrition.builder()
-                        .product(product)
-                        .calcium(parseDouble(response.getNutrition_info().getCalcium()))
-                        .carbohydrate(parseDouble(response.getNutrition_info().getCarbohydrate()))
-                        .cholesterol(parseDouble(response.getNutrition_info().getCholesterol()))
-                        .dietaryFiber(parseDouble(response.getNutrition_info().getDietary_fiber()))
-                        .energy(parseDouble(response.getNutrition_info().getEnergy()))
-                        .fat(parseDouble(response.getNutrition_info().getFat()))
-                        .protein(parseDouble(response.getNutrition_info().getProtein()))
-                        .satFat(parseDouble(response.getNutrition_info().getSat_fat()))
-                        .sodium(parseDouble(response.getNutrition_info().getSodium()))
-                        .sugar(parseDouble(response.getNutrition_info().getSugar()))
-                        .transFat(parseDouble(response.getNutrition_info().getTrans_fat()))
-                        .build();
-
-                productNutritionRepository.save(nutrition);
+                saveProductNutrition(product, response.getNutrition_info());
                 log.info("Saved nutrition info for product ID: {}", productId);
             }
 
@@ -368,68 +401,89 @@ public class ProductService {
         }
     }
 
+    /**
+     * 영양정보를 저장합니다.
+     */
+    private void saveProductNutrition(Product product, AnalysisResponseDto.NutritionInfo nutritionInfo) {
+        ProductNutrition nutrition = NutritionMapper.mapToProductNutrition(nutritionInfo)
+                .product(product)
+                .build();
+
+        productNutritionRepository.save(nutrition);
+    }
+
     private void saveIngredients(Product product, List<String> ingredientNames) {
         // 기존 원재료 관계 삭제
         productRawMaterialRepository.deleteByProduct(product);
 
         for (String ingredientName : ingredientNames) {
-            if (ingredientName != null && !ingredientName.trim().isEmpty()) {
-                String trimmedIngredientName = ingredientName.trim();
-                // 원재료가 이미 존재하는지 확인
-                List<RawMaterial> rawMaterials = rawMaterialRepository.findByName(trimmedIngredientName);
+            String trimmedIngredientName = validateAndTrimIngredientName(ingredientName);
+            if (trimmedIngredientName == null) {
+                continue;
+            }
 
-                if (rawMaterials.isEmpty()) {
-                    // 새로운 원재료 생성 (기본 카테고리는 OTHERS)
-                    RawMaterial newRawMaterial = RawMaterial.builder()
-                            .name(trimmedIngredientName)
-                            .category(RawMaterialCategory.OTHERS)
-                            .build();
-                    rawMaterialRepository.save(newRawMaterial);
+            // 원재료가 이미 존재하는지 확인
+            List<RawMaterial> rawMaterials = rawMaterialRepository.findByName(trimmedIngredientName);
 
-                    // 상품-원재료 관계 생성
-                    ProductRawMaterial productRawMaterial = ProductRawMaterial.builder()
-                            .product(product)
-                            .rawMaterial(newRawMaterial)
-                            .build();
-                    productRawMaterialRepository.save(productRawMaterial);
-                } else {
-                    // 모든 조회된 원재료에 대해 상품-원재료 관계 생성
-                    for (RawMaterial rawMaterial : rawMaterials) {
-                        ProductRawMaterial productRawMaterial = ProductRawMaterial.builder()
-                                .product(product)
-                                .rawMaterial(rawMaterial)
-                                .build();
-                        productRawMaterialRepository.save(productRawMaterial);
-                    }
-                }
+            if (rawMaterials.isEmpty()) {
+                // 새로운 원재료 생성 및 관계 생성
+                createNewRawMaterialRelation(product, trimmedIngredientName);
+            } else {
+                // 기존 원재료들과 관계 생성
+                createExistingRawMaterialRelations(product, rawMaterials);
             }
         }
     }
 
-    private Double parseDouble(String value) {
-        if (value == null || value.trim().isEmpty()) {
+    /**
+     * 재료명을 검증하고 trim합니다.
+     */
+    private String validateAndTrimIngredientName(String ingredientName) {
+        if (ingredientName == null || ingredientName.trim().isEmpty()) {
             return null;
         }
-        try {
-            // 숫자가 아닌 문자 제거 (단위 등)
-            String cleanValue = value.replaceAll("[^0-9.]", "");
-            return cleanValue.isEmpty() ? null : Double.parseDouble(cleanValue);
-        } catch (NumberFormatException e) {
-            log.warn("Failed to parse double value: {}", value);
-            return null;
-        }
+        return ingredientName.trim();
+    }
+
+    /**
+     * 새로운 원재료를 생성하고 상품과의 관계를 생성합니다.
+     */
+    private void createNewRawMaterialRelation(Product product, String ingredientName) {
+        RawMaterial newRawMaterial = RawMaterial.builder()
+                .name(ingredientName)
+                .category(RawMaterialCategory.OTHERS)
+                .build();
+        rawMaterialRepository.save(newRawMaterial);
+
+        ProductRawMaterial productRawMaterial = ProductRawMaterial.builder()
+                .product(product)
+                .rawMaterial(newRawMaterial)
+                .build();
+        productRawMaterialRepository.save(productRawMaterial);
+    }
+
+    /**
+     * 기존 원재료들과 상품의 관계를 생성합니다.
+     */
+    private void createExistingRawMaterialRelations(Product product, List<RawMaterial> rawMaterials) {
+        List<ProductRawMaterial> productRawMaterials = rawMaterials.stream()
+                .map(rawMaterial -> ProductRawMaterial.builder()
+                        .product(product)
+                        .rawMaterial(rawMaterial)
+                        .build())
+                .collect(Collectors.toList());
+
+        productRawMaterialRepository.saveAll(productRawMaterials);
     }
 
     @Transactional
     public ProductLikeResponseDTO addOrUpdateLike(Long userId, Long productId) {
 
         // 1. 유저 확인
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new GeneralException(USER_NOT_EXISTED));
+        User user = findUserOrThrow(userId);
 
         // 2. 제품 확인
-        Product product = productRepository.findById(productId)
-                .orElseThrow(() -> new GeneralException(PRODUCT_NOT_EXISTED));
+        Product product = findProductOrThrow(productId);
 
         // 3. 기존 좋아요 여부 확인
         Optional<ProductLike> existingLike = productLikeRepository.findByUserAndProduct(user, product);

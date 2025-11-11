@@ -6,6 +6,7 @@ import com.DecodEat.domain.products.entity.Product;
 import com.DecodEat.domain.products.entity.ProductInfoImage;
 import com.DecodEat.domain.products.entity.ProductNutrition;
 import com.DecodEat.domain.products.entity.RawMaterial.RawMaterialCategory;
+import com.DecodEat.global.util.NutritionMapper;
 import org.springframework.data.domain.Slice;
 
 import java.util.List;
@@ -32,23 +33,12 @@ public class ProductConverter {
                                 )
                         ));
 
-        return ProductDetailDto.builder()
+        ProductDetailDto.ProductDetailDtoBuilder builder = ProductDetailDto.builder()
                 .productId(product.getProductId())
                 .name(product.getProductName())
                 .manufacturer(product.getManufacturer())
                 .productImage(product.getProductImage())
                 .isLiked(isLiked)
-                .calcium(productNutrition.getCalcium())
-                .carbohydrate(productNutrition.getCarbohydrate())
-                .cholesterol(productNutrition.getCholesterol())
-                .dietaryFiber(productNutrition.getDietaryFiber())
-                .energy(productNutrition.getEnergy())
-                .fat(productNutrition.getFat())
-                .protein(productNutrition.getProtein())
-                .satFat(productNutrition.getSatFat())
-                .sodium(productNutrition.getSodium())
-                .sugar(productNutrition.getSugar())
-                .transFat(productNutrition.getTransFat())
                 .imageUrl(productInfoImageUrls)
                 .animalProteins(nutrientsMap.get(ANIMAL_PROTEIN))
                 .plantProteins(nutrientsMap.get(PLANT_PROTEIN))
@@ -58,8 +48,10 @@ public class ProductConverter {
                 .others(nutrientsMap.get(OTHERS))
                 .allergens(nutrientsMap.get(ALLERGENS))
                 .solubleDietaryFibers(nutrientsMap.get(SOLUBLE_DIETARY_FIBER))
-                .insolubleDietaryFibers(nutrientsMap.get(INSOLUBLE_DIETARY_FIBER))
-                .build();
+                .insolubleDietaryFibers(nutrientsMap.get(INSOLUBLE_DIETARY_FIBER));
+
+        // NutritionMapper를 사용하여 영양소 필드 설정
+        return NutritionMapper.applyNutritionFields(builder, productNutrition).build();
     }
 
     public static ProductRegisterResponseDto toProductRegisterDto(Product product, List<String> productInfoImageUrls){
